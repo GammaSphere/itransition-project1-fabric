@@ -4,9 +4,9 @@ A unified analytics platform on Microsoft Fabric. It combines NYC taxi trips, Op
 measurements, World Bank GDP and ECB exchange rates in a medallion architecture
 (Bronze → Silver → Gold) with a Warehouse star schema and notebook dashboards.
 
-Two external integrations build on the gold layer: weather data copied into a time-series
-database with a Grafana dashboard, and a Telegram bot that runs Great Expectations data-quality
-checks on request.
+Three external integrations build on the gold layer: weather data copied into a time-series
+database with a Grafana dashboard, a Telegram bot that runs Great Expectations data-quality
+checks on request, and a JSON export to Dropbox that a Power Automate flow e-mails onward.
 
 ## Questions it answers
 
@@ -20,7 +20,7 @@ checks on request.
 | Folder | Content |
 |---|---|
 | [`fabric/`](fabric) | Every Fabric item, in Git-integration format: 2 lakehouses, 1 warehouse, 2 pipelines, 4 dataflows, 9 notebooks |
-| [`integrations/`](integrations) | Weather sync job, data-quality bot, sample data and tests (Python) |
+| [`integrations/`](integrations) | Weather sync job, data-quality bot, Power Automate export, sample data and tests (Python) |
 | [`grafana/`](grafana), [`db/`](db), `docker-compose.yml` | Grafana dashboard, TimescaleDB schema and the Docker stack |
 | [`docs/`](docs) | Setup guide, architecture, data dictionary, lineage, governance, integrations |
 
@@ -57,7 +57,7 @@ Then open Grafana at <http://localhost:3000>. Details: [docs/integrations.md](do
 - [Data dictionary](docs/data-dictionary.md)
 - [Data lineage](docs/lineage.md)
 - [Governance policies](docs/governance.md)
-- [External integrations: weather, Grafana, data-quality bot](docs/integrations.md)
+- [External integrations: weather, Grafana, data-quality bot, Power Automate](docs/integrations.md)
 
 ## Data sources
 

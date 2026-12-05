@@ -1,5 +1,8 @@
 import asyncio
+import io
+import json
 import os
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pandas as pd
@@ -11,6 +14,7 @@ from integrations.common.reader import read_table  # noqa: E402
 from integrations.dq_bot import bot  # noqa: E402
 from integrations.dq_bot.report import TELEGRAM_LIMIT, format_summary, render_html  # noqa: E402
 from integrations.dq_bot.suites import CheckResult, TableResult, run_checks, validate  # noqa: E402
+from integrations.pa_export import export  # noqa: E402
 from integrations.weather_sync import sync  # noqa: E402
 
 
@@ -194,3 +198,44 @@ def test_failure_replies_without_traceback(monkeypatch):
     last = update.effective_message.reply_text.await_args_list[-1].args[0]
     assert "could not run" in last and "secret" not in last
     update.effective_message.reply_document.assert_not_awaited()
+
+
+# --- Power Automate export ------------------------------------------------
+
+def test_export_covers_last_days_and_is_plain_json():
+    doc = export.build_export(days=3)
+    dates = {r["date"] for r in doc["rows"]}
+    assert doc["period_end"] == max(dates) and len(dates) == 3
+    assert doc["row_count"] == len(doc["rows"]) > 0
+    assert doc["total_trips"] == sum(r["trips"] for r in doc["rows"])
+    first = doc["rows"][0]
+    assert first["date"] == doc["period_end"] and first["zone"]
+    assert first["trips"] == max(r["trips"] for r in doc["rows"] if r["date"] == first["date"])
+    json.dumps(doc, allow_nan=False)
+
+
+def test_export_rejects_reversed_period():
+    with pytest.raises(ValueError):
+        export.build_export(date(2026, 9, 30), date(2026, 9, 1))
+
+
+def test_upload_sends_token_and_path(monkeypatch):
+    sent = {}
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout):
+        sent["request"] = request
+        return Response(b'{"path_display": "/taxi-exports/a.json", "size": 2}')
+
+    monkeypatch.setattr(export.urllib.request, "urlopen", fake_urlopen)
+    meta = export.upload(b"{}", "/taxi-exports/a.json", "tok")
+    request = sent["request"]
+    assert meta["size"] == 2
+    assert request.get_header("Authorization") == "Bearer tok"
+    assert json.loads(request.get_header("Dropbox-api-arg"))["path"] == "/taxi-exports/a.json"

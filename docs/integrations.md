@@ -1,12 +1,15 @@
 # External integrations
 
-Two integrations run outside Fabric, in Docker, and read the gold layer of the warehouse.
+Three integrations run outside Fabric and read the gold layer of the warehouse.
 
 1. **Weather → time-series database → Grafana.** Weather is ingested in Fabric and enriched with
    taxi and air-quality data. A job copies it periodically into TimescaleDB, and a Grafana
    dashboard analyses it.
 2. **Data-quality bot.** A Telegram bot runs Great Expectations checks on the gold tables on
    request and replies with a report.
+3. **Power Automate.** A script exports a period of daily taxi figures as a JSON file and uploads
+   it to Dropbox. A cloud flow picks up the new file, e-mails the first rows and sends a mobile
+   notification.
 
 ```mermaid
 flowchart LR
@@ -18,6 +21,9 @@ flowchart LR
     G -- "Great Expectations" --> BOT[dq_bot]
     U[You, in Telegram] -- "/quality" --> BOT
     BOT -- "summary + HTML report" --> U
+    G -- "pa_export<br/>JSON for a period" --> DB[(Dropbox)]
+    DB -- "file created" --> PA[Power Automate flow]
+    PA --> M[Gmail e-mail] & N[Mobile notification]
 ```
 
 ## Weather in Fabric
@@ -52,6 +58,7 @@ docker compose up -d --build
 | `weather_sync` | Copies `vw_weather_enriched` into TimescaleDB every `SYNC_INTERVAL_MINUTES` (default 60) |
 | `grafana` | Dashboard at <http://localhost:3000> (user `admin`, password from `.env`) |
 | `dq_bot` | Telegram bot; stays off while `TELEGRAM_BOT_TOKEN` is empty |
+| `pa_export` | One-off JSON export to Dropbox; started only with `docker compose run` |
 
 ### Sample mode and Fabric mode
 
@@ -151,6 +158,112 @@ Failures:
 
 The checks are defined with Great Expectations in `integrations/dq_bot/suites.py`.
 
+## Power Automate: JSON export, e-mail and notification
+
+### The export
+
+`integrations/pa_export/export.py` reads `FactTaxiDaily` and `DimZone`, keeps the days of the
+chosen period, and writes one JSON file:
+
+```json
+{
+  "dataset": "NYC yellow taxi, daily per pickup zone (wh_gold.FactTaxiDaily)",
+  "period_start": "2026-09-24",
+  "period_end": "2026-09-30",
+  "generated_at": "2026-12-07T09:15:02Z",
+  "row_count": 1820,
+  "total_trips": 812345,
+  "rows": [
+    {"date": "2026-09-30", "zone": "JFK Airport", "borough": "Queens", "trips": 5682,
+     "total_amount": 383853.53, "revenue_per_trip": 67.56, "avg_duration_min": 26.22}
+  ]
+}
+```
+
+Rows are sorted newest day first, then busiest zone first, so the first rows are the most
+interesting ones. A copy is kept in `exports/`, and the file is uploaded with the Dropbox
+`files/upload` API. The file name contains the generation time, so every run creates a new file
+and the flow's trigger fires every time.
+
+```bash
+docker compose run --rm pa_export                                  # last 7 days with data
+docker compose run --rm pa_export python -m integrations.pa_export.export --start 2026-09-01 --end 2026-09-07
+docker compose run --rm pa_export python -m integrations.pa_export.export --no-upload   # local file only
+```
+
+### Dropbox app (once)
+
+1. At <https://www.dropbox.com/developers/apps> choose **Create app** → **Scoped access** →
+   **App folder**, and name it, for example `fabric-taxi-export`.
+2. On the **Permissions** tab tick `files.content.write` and `files.content.read`, then **Submit**.
+3. On the **Settings** tab, under **Generated access token**, click **Generate**. Put the token in
+   `.env` as `DROPBOX_ACCESS_TOKEN`. It is valid for 4 hours, so generate it shortly before use.
+
+With an app folder, `DROPBOX_FOLDER=/taxi-exports` is stored in your Dropbox as
+`/Apps/fabric-taxi-export/taxi-exports`. That is the folder the flow watches.
+
+### The cloud flow
+
+Power Automate needs a work or school account. Create the flow at
+<https://make.powerautomate.com> → **Create** → **Automated cloud flow**.
+
+| # | Step | Settings |
+|---|---|---|
+| 1 | Dropbox — **When a file is created** | Folder: `/Apps/fabric-taxi-export/taxi-exports`. Sign in to Dropbox when asked |
+| 2 | Dropbox — **Get file content using path** | File path: **File path** of the trigger, from dynamic content; Infer content type: Yes |
+| 3 | Data Operation — **Compose**, rename to `Export` | Inputs: `json(body('Get_file_content_using_path'))` |
+| 4 | Data Operation — **Create HTML table** | From: `take(outputs('Export')?['rows'], 10)`; Columns: Automatic |
+| 5 | Data Operation — **Compose**, rename to `Styled table` | Inputs: see the expression below |
+| 6 | Gmail — **Send email (V2)** | To: the recipients, separated by `;`. Subject and body below. Is HTML: Yes |
+| 7 | Notifications — **Send me a mobile notification** | Text below |
+
+Step 5 adds borders and padding, because the plain HTML table has none:
+
+```text
+replace(replace(replace(body('Create_HTML_table'),
+  '<table>', '<table style="border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px">'),
+  '<th>', '<th style="background:#1f4e79;color:#fff;padding:6px 10px;text-align:left">'),
+  '<td>', '<td style="border:1px solid #d0d7de;padding:6px 10px">')
+```
+
+E-mail subject:
+
+```text
+NYC taxi export @{outputs('Export')?['period_start']} to @{outputs('Export')?['period_end']} (@{formatDateTime(utcNow(), 'yyyy-MM-dd')})
+```
+
+E-mail body:
+
+```html
+<h2>NYC taxi export</h2>
+<p>Period <b>@{outputs('Export')?['period_start']}</b> to <b>@{outputs('Export')?['period_end']}</b>:
+@{outputs('Export')?['row_count']} rows, @{outputs('Export')?['total_trips']} trips.</p>
+<p>First 10 rows, newest day and busiest zone first:</p>
+@{outputs('Styled_table')}
+<p style="color:#666">Generated @{outputs('Export')?['generated_at']} from wh_gold.</p>
+```
+
+Mobile notification text (the super-admin is the flow owner, signed in to the Power Automate
+mobile app):
+
+```text
+New taxi export @{outputs('Export')?['period_start']} to @{outputs('Export')?['period_end']}: @{outputs('Export')?['row_count']} rows e-mailed.
+```
+
+If step 3 fails with "must be of type object", the connector returned the file as base64. Change
+its input to `json(base64ToString(body('Get_file_content_using_path')?['$content']))`.
+
+A personal `@gmail.com` account may only be used together with connectors that Google approves.
+If saving the flow is refused with a data-policy message, send the e-mail with **Outlook.com** or
+**Office 365 Outlook** instead; the rest of the flow does not change.
+
+### Run it
+
+1. In the flow, click **Test** → **Manually**.
+2. Run `docker compose run --rm pa_export`.
+3. Within a few minutes the run appears in the flow's run history, the e-mail arrives and the
+   phone shows the notification. Dropbox triggers are polled, so a short delay is normal.
+
 ## Tests
 
 ```bash
@@ -160,4 +273,4 @@ docker compose run --rm weather_sync python -m pytest integrations/tests -q
 The sync tests empty and refill the `weather_enriched` table of the running stack; the next sync
 cycle restores it. The tests cover the full upsert, late-arriving taxi data, updates of changed rows, survival of
 a failed cycle, every suite on good data and on deliberately broken data, the message length limit,
-and the chat allow-list.
+the chat allow-list, and the export's period, ordering and upload request.

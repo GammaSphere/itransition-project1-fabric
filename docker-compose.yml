@@ -48,5 +48,13 @@ services:
     env_file: .env
     restart: on-failure
 
+  pa_export:
+    build: .
+    command: python -m integrations.pa_export.export
+    env_file: .env
+    volumes:
+      - ./exports:/app/exports
+    profiles: ["manual"]  # runs only with `docker compose run`, never with `up`
+
 volumes:
   timescale-data:
