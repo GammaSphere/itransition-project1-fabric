@@ -23,7 +23,7 @@ flowchart LR
     BOT -- "summary + HTML report" --> U
     G -- "pa_export<br/>JSON for a period" --> DB[(Dropbox)]
     DB -- "file created" --> PA[Power Automate flow]
-    PA --> M[Gmail e-mail] & N[Mobile notification]
+    PA --> M[E-mail] & N[Mobile notification]
 ```
 
 ## Weather in Fabric
@@ -204,58 +204,51 @@ With an app folder, `DROPBOX_FOLDER=/taxi-exports` is stored in your Dropbox as
 
 ### The cloud flow
 
-Power Automate needs a work or school account. Create the flow at
+Power Automate needs a work or school account. The flow **Taxi export to email** was created at
 <https://make.powerautomate.com> → **Create** → **Automated cloud flow**.
 
 | # | Step | Settings |
 |---|---|---|
-| 1 | Dropbox — **When a file is created** | Folder: `/Apps/fabric-taxi-export/taxi-exports`. Sign in to Dropbox when asked |
-| 2 | Dropbox — **Get file content using path** | File path: **File path** of the trigger, from dynamic content; Infer content type: Yes |
-| 3 | Data Operation — **Compose**, rename to `Export` | Inputs: `json(body('Get_file_content_using_path'))` |
-| 4 | Data Operation — **Create HTML table** | From: `take(outputs('Export')?['rows'], 10)`; Columns: Automatic |
-| 5 | Data Operation — **Compose**, rename to `Styled table` | Inputs: see the expression below |
-| 6 | Gmail — **Send email (V2)** | To: the recipients, separated by `;`. Subject and body below. Is HTML: Yes |
-| 7 | Notifications — **Send me a mobile notification** | Text below |
+| 1 | Dropbox — **When a file is created** | Folder `/Apps/fabric-taxi-export/taxi-exports` |
+| 2 | Data Operation — **Compose**, renamed `Export` | `json(triggerBody())` — the trigger already returns the file content |
+| 3 | Data Operation — **Create HTML table** | From `take(outputs('Export')['rows'], 10)`; columns automatic |
+| 4 | Data Operation — **Compose**, renamed `Styled table` | Adds borders, header colour and padding; expression below |
+| 5 | Mail — **Send an email notification (V3)** | To: the recipients. Subject and body below |
+| 6 | Notifications — **Send me a mobile notification** | Text below |
 
-Step 5 adds borders and padding, because the plain HTML table has none:
-
-```text
-replace(replace(replace(body('Create_HTML_table'),
-  '<table>', '<table style="border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px">'),
-  '<th>', '<th style="background:#1f4e79;color:#fff;padding:6px 10px;text-align:left">'),
-  '<td>', '<td style="border:1px solid #d0d7de;padding:6px 10px">')
-```
-
-E-mail subject:
+Step 4:
 
 ```text
-NYC taxi export @{outputs('Export')?['period_start']} to @{outputs('Export')?['period_end']} (@{formatDateTime(utcNow(), 'yyyy-MM-dd')})
+replace(replace(replace(body('Create_HTML_table'),'<table>','<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px">'),'<th>','<th style="background:steelblue;color:white;padding:6px 10px;text-align:left">'),'<td>','<td style="border:1px solid silver;padding:6px 10px">')
 ```
 
-E-mail body:
-
-```html
-<h2>NYC taxi export</h2>
-<p>Period <b>@{outputs('Export')?['period_start']}</b> to <b>@{outputs('Export')?['period_end']}</b>:
-@{outputs('Export')?['row_count']} rows, @{outputs('Export')?['total_trips']} trips.</p>
-<p>First 10 rows, newest day and busiest zone first:</p>
-@{outputs('Styled_table')}
-<p style="color:#666">Generated @{outputs('Export')?['generated_at']} from wh_gold.</p>
-```
-
-Mobile notification text (the super-admin is the flow owner, signed in to the Power Automate
-mobile app):
+Subject (contains the date):
 
 ```text
-New taxi export @{outputs('Export')?['period_start']} to @{outputs('Export')?['period_end']}: @{outputs('Export')?['row_count']} rows e-mailed.
+concat('NYC taxi export ', outputs('Export')['period_start'], ' to ', outputs('Export')['period_end'], ' - sent ', formatDateTime(utcNow(), 'yyyy-MM-dd'))
 ```
 
-If step 3 fails with "must be of type object", the connector returned the file as base64. Change
-its input to `json(base64ToString(body('Get_file_content_using_path')?['$content']))`.
+Body:
 
-A personal `@gmail.com` account may only be used together with connectors that Google approves.
-If saving the flow is refused with a data-policy message, send the e-mail with **Outlook.com** or
-**Office 365 Outlook** instead; the rest of the flow does not change.
+```text
+concat('<h2>NYC taxi export</h2><p>Period <b>', outputs('Export')['period_start'], '</b> to <b>', outputs('Export')['period_end'], '</b>: ', string(outputs('Export')['row_count']), ' rows, ', string(outputs('Export')['total_trips']), ' trips</p><p>First 10 rows, newest day and busiest zone first:</p>', outputs('Styled_table'), '<p style="color:gray">Generated ', outputs('Export')['generated_at'], ' from the wh_gold warehouse</p>')
+```
+
+Mobile notification (the super-admin is the flow owner, signed in to the Power Automate mobile
+app):
+
+```text
+concat('New taxi export ', outputs('Export')['period_start'], ' to ', outputs('Export')['period_end'], ', ', string(outputs('Export')['row_count']), ' rows emailed')
+```
+
+**Why not Gmail.** The assignment suggests Gmail. With a personal `@gmail.com` account, Google
+allows the Gmail connector only together with connectors it approves; Dropbox is not one of
+them, so the flow saves but cannot be turned on. The built-in **Mail** connector sends the same
+HTML e-mail to any address, Gmail included, without that restriction.
+
+**Expression editor tip.** The new designer sometimes shows "This expression has a problem" for a
+valid expression right after typing. Click into the expression, press End, and click **Add**
+again.
 
 ### Run it
 
