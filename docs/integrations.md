@@ -23,7 +23,7 @@ flowchart LR
     BOT -- "summary + HTML report" --> U
     G -- "pa_export<br/>JSON for a period" --> DB[(Dropbox)]
     DB -- "file created" --> PA[Power Automate flow]
-    PA --> M[E-mail] & N[Mobile notification]
+    PA --> M[Gmail e-mail] & N[Telegram alert to super-admin]
 ```
 
 ## Weather in Fabric
@@ -213,8 +213,8 @@ Power Automate needs a work or school account. The flow **Taxi export to email**
 | 2 | Data Operation — **Compose**, renamed `Export` | `json(triggerBody())` — the trigger already returns the file content |
 | 3 | Data Operation — **Create HTML table** | From `take(outputs('Export')['rows'], 10)`; columns automatic |
 | 4 | Data Operation — **Compose**, renamed `Styled table` | Adds borders, header colour and padding; expression below |
-| 5 | Mail — **Send an email notification (V3)** | To: the recipients. Subject and body below |
-| 6 | Notifications — **Send me a mobile notification** | Text below |
+| 5 | Gmail — **Send email (V2)** | To: the recipients. Subject and body below. The connection uses your own Google OAuth app (see below) |
+| 6 | Telegram Bot — **Send Message**, renamed `Notify super-admin on Telegram` | Bot token of the project bot; Chat ID of the super-admin; text below |
 
 Step 4:
 
@@ -234,17 +234,29 @@ Body:
 concat('<h2>NYC taxi export</h2><p>Period <b>', outputs('Export')['period_start'], '</b> to <b>', outputs('Export')['period_end'], '</b>: ', string(outputs('Export')['row_count']), ' rows, ', string(outputs('Export')['total_trips']), ' trips</p><p>First 10 rows, newest day and busiest zone first:</p>', outputs('Styled_table'), '<p style="color:gray">Generated ', outputs('Export')['generated_at'], ' from the wh_gold warehouse</p>')
 ```
 
-Mobile notification (the super-admin is the flow owner, signed in to the Power Automate mobile
-app):
+Telegram message to the super-admin (a fixed chat ID; Telegram pushes it to the admin's phone):
 
 ```text
-concat('New taxi export ', outputs('Export')['period_start'], ' to ', outputs('Export')['period_end'], ', ', string(outputs('Export')['row_count']), ' rows emailed')
+concat('New taxi export ', outputs('Export')['period_start'], ' to ', outputs('Export')['period_end'], ', ', string(outputs('Export')['row_count']), ' rows, ', string(outputs('Export')['total_trips']), ' trips. Emailed to the team.')
 ```
 
-**Why not Gmail.** The assignment suggests Gmail. With a personal `@gmail.com` account, Google
-allows the Gmail connector only together with connectors it approves; Dropbox is not one of
-them, so the flow saves but cannot be turned on. The built-in **Mail** connector sends the same
-HTML e-mail to any address, Gmail included, without that restriction.
+**Gmail with your own Google app.** With Google's shared app, a personal `@gmail.com` connection
+may only be combined with connectors Google approves; Dropbox is not one of them, so the flow
+cannot be turned on. Connecting Gmail with **Bring your own application** removes that limit:
+
+1. In Google Cloud, create a project, enable the **Gmail API**, and configure the OAuth consent
+   screen as **External** in testing mode. Add your Gmail address under **Audience → Test users**.
+2. Create an OAuth client of type **Web application** with the redirect URIs
+   `https://global.consent.azure-apim.net/redirect` and
+   `https://global.consent.azure-apim.net/redirect/gmail`.
+3. In the flow's Gmail connection, choose **Bring your own application** and paste the client ID
+   and secret. Google warns that the app is unverified; continue.
+
+**Why Telegram for the notification.** The Power Automate mobile app, and with it **Send me a mobile
+notification**, was retired on 31 August 2026. The Telegram Bot connector sends the alert to the
+super-admin's phone instead. It is a premium connector, so the flow owner needs Power Automate
+Premium (a 90-day trial works). The Mail connector is not used because it is restricted for new
+tenants.
 
 **Expression editor tip.** The new designer sometimes shows "This expression has a problem" for a
 valid expression right after typing. Click into the expression, press End, and click **Add**
